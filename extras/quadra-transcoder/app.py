@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Drag-and-drop transcode queue for NETINT Quadra VPUs."""
 import json
+import logging
 import os
 import queue
 import shutil
@@ -8,6 +9,7 @@ import subprocess
 import threading
 import time
 import uuid
+from collections import deque
 from pathlib import Path
 
 from flask import Flask, abort, jsonify, request, send_from_directory
@@ -18,6 +20,8 @@ UPLOADS, OUTPUTS, LOGS = DATA / "uploads", DATA / "outputs", DATA / "logs"
 MAX_JOBS = int(os.environ.get("MAX_JOBS", 4))
 FFMPEG = os.environ.get("FFMPEG", "ffmpeg")
 FFPROBE = os.environ.get("FFPROBE", "ffprobe")
+NI_RSRC_MON = os.environ.get("NI_RSRC_MON", "ni_rsrc_mon")
+STATS_INTERVAL = 2  # seconds between samples
 
 HEIGHTS = {"original": None, "2160": 2160, "1440": 1440, "1080": 1080, "720": 720, "480": 480}
 QUALITY_KBPS = {"high": 8000, "medium": 5000, "low": 3000}  # H.264 bitrate at 1080p
@@ -30,6 +34,7 @@ DECODERS = {"h264": "h264_ni_quadra_dec", "hevc": "h265_ni_quadra_dec", "vp9": "
 
 app = Flask(__name__, static_folder=None)
 jobs, procs, lock, work = {}, {}, threading.Lock(), queue.Queue()
+stats = deque(maxlen=60)  # 2 minutes of samples
 
 
 def update(job_id, **fields):
@@ -105,12 +110,61 @@ def run(job_id):
             return
         if rc == 0:
             update(job_id, state="done", progress=100.0, finished=time.time())
-        else:
+            src.unlink(missing_ok=True)
+        else:  # keep source so a re-drop can reuse it
             update(job_id, state="failed", error=f"ffmpeg exited {rc}, see log")
     except Exception as e:
         update(job_id, state="failed", error=str(e))
-    finally:
-        src.unlink(missing_ok=True)
+
+
+def cpu_times():
+    with open("/proc/stat") as f:
+        vals = [int(v) for v in f.readline().split()[1:]]
+    return sum(vals), vals[3] + vals[4]  # total, idle + iowait
+
+
+def cpu_temp():
+    try:
+        with open("/sys/class/thermal/thermal_zone0/temp") as f:
+            return round(int(f.read()) / 1000, 1)
+    except OSError:
+        return None
+
+
+def vpu_stats():
+    try:
+        out = subprocess.run([NI_RSRC_MON], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    result, section, header = {}, "device", None
+    for line in out.splitlines():
+        cols = line.split()
+        if not cols:
+            continue
+        if cols[0] == "Num":  # e.g. "Num decoders: 1"
+            section, header = cols[1].rstrip(":"), None
+        elif cols[0] == "INDEX":
+            header = cols
+        elif header and cols[0].isdigit():
+            row = dict(zip(header, cols))
+            if section == "device" and row.get("TEMP", "").isdigit():
+                result["vpu_temp"] = int(row["TEMP"])
+            elif row.get("LOAD", "").isdigit():
+                result[section] = max(result.get(section, 0), int(row["LOAD"]))
+    return result
+
+
+def sampler():
+    prev = cpu_times()
+    while True:
+        time.sleep(STATS_INTERVAL)
+        cur = cpu_times()
+        total, idle = cur[0] - prev[0], cur[1] - prev[1]
+        prev = cur
+        sample = {"t": time.time(), "cpu": round(100 * (1 - idle / total), 1) if total else 0,
+                  "cpu_temp": cpu_temp(), **vpu_stats()}
+        with lock:
+            stats.append(sample)
 
 
 def worker():
@@ -125,30 +179,56 @@ def index():
     return send_from_directory(BASE, "index.html")
 
 
-@app.put("/api/upload")
-def upload():
-    a = request.args
-    opts = {k: a.get(k) for k in ("resolution", "quality", "codec")}
+def parse_opts(args):
+    opts = {k: args.get(k) for k in ("resolution", "quality", "codec")}
     if (opts["resolution"] not in HEIGHTS or opts["quality"] not in QUALITY_KBPS
             or opts["codec"] not in CODECS):
         abort(400, "bad options")
+    return opts
 
-    job_id = uuid.uuid4().hex[:8]
-    with open(UPLOADS / job_id, "wb") as f:  # stream to disk; /tmp may be tmpfs
-        while chunk := request.stream.read(1 << 20):
-            f.write(chunk)
 
+def add_job(job_id, name, opts):
     with lock:
-        jobs[job_id] = {"id": job_id, "name": Path(a.get("name", "video")).name,
-                        "state": "queued", "progress": 0.0, "created": time.time(), **opts}
+        jobs[job_id] = {"id": job_id, "name": name, "state": "queued", "progress": 0.0,
+                        "created": time.time(), **opts}
     work.put(job_id)
     return jsonify(jobs[job_id])
 
 
-@app.get("/api/jobs")
-def list_jobs():
+@app.put("/api/upload")
+def upload():
+    opts = parse_opts(request.args)
+    job_id = uuid.uuid4().hex[:8]
+    with open(UPLOADS / job_id, "wb") as f:  # stream to disk; /tmp may be RAM-backed
+        while chunk := request.stream.read(1 << 20):
+            f.write(chunk)
+    return add_job(job_id, Path(request.args.get("name", "video")).name, opts)
+
+
+@app.post("/api/reuse")
+def reuse():
+    """Requeue a failed job's kept source if name and size match, skipping the upload."""
+    opts = parse_opts(request.args)
+    name, size = Path(request.args.get("name", "")).name, int(request.args.get("size", -1))
     with lock:
-        return jsonify(sorted(jobs.values(), key=lambda j: j["created"], reverse=True))
+        old = next((j for j in jobs.values() if j["state"] == "failed" and j["name"] == name
+                    and (UPLOADS / j["id"]).is_file()
+                    and (UPLOADS / j["id"]).stat().st_size == size), None)
+    if not old:
+        abort(404)
+    job_id = uuid.uuid4().hex[:8]
+    (UPLOADS / old["id"]).rename(UPLOADS / job_id)
+    with lock:  # replace the failed entry
+        jobs.pop(old["id"], None)
+    (LOGS / f"{old['id']}.log").unlink(missing_ok=True)
+    return add_job(job_id, name, opts)
+
+
+@app.get("/api/status")
+def status():
+    with lock:
+        return jsonify(jobs=sorted(jobs.values(), key=lambda j: j["created"], reverse=True),
+                       stats=list(stats))
 
 
 @app.delete("/api/jobs/<job_id>")
@@ -180,6 +260,8 @@ def logs(job_id):
 if __name__ == "__main__":
     for d in (UPLOADS, OUTPUTS, LOGS):
         d.mkdir(parents=True, exist_ok=True)
+    logging.getLogger("werkzeug").addFilter(lambda r: "/api/status" not in r.getMessage())
+    threading.Thread(target=sampler, daemon=True).start()
     for _ in range(MAX_JOBS):
         threading.Thread(target=worker, daemon=True).start()
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 8080)), threaded=True)
