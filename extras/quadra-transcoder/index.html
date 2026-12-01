@@ -171,6 +171,12 @@ function renderStats(samples) {
   }).join('');
 }
 
+const drop = $('drop');
+drop.onclick = () => $('file').click();
+$('file').onchange = e => { enqueue(e.target.files); e.target.value = ''; };
+drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
+drop.ondragleave = () => drop.classList.remove('over');
+drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); enqueue(e.dataTransfer.files); };
 setInterval(poll, 5000); poll();
 </script>
 </body>
