@@ -123,7 +123,7 @@ function render() {
     <div class="job ${j.state}">
       <div class="row"><span class="name" title="${esc(j.name)}">${esc(j.output || j.name)}</span><span class="meta">${esc(fmt(j))}</span></div>
       <div class="bar"><div style="width:${j.progress || 0}%"></div></div>
-      <div class="row"><span class="meta ${j.error ? 'err' : ''}" title="${esc(j.error || '')}">${esc(j.error || j.source || '')}</span>
+      <div class="row"><span class="meta ${j.error ? 'err' : ''}" title="${esc(j.error || '')}">${esc(j.error || [j.source, j.size > 0 && size(j.size)].filter(Boolean).join(' · '))}</span>
         <span class="actions">${actions(j)}</span></div>
     </div>`).join('');
 }
@@ -131,7 +131,7 @@ function render() {
 function actions(j) {
   if (j.id.startsWith('up-')) return '';
   const a = [];
-  if (j.state === 'done') a.push(`<a href="/download/${j.id}">Download</a>`);
+  if (j.state === 'done') a.push(`<a href="/download/${j.id}">Download${j.output_size ? ` (${size(j.output_size)})` : ''}</a>`);
   if (j.output) a.push(`<a href="/logs/${j.id}" target="_blank">Log</a>`);
   if (['failed', 'uploaded'].includes(j.state)) a.push(`<button onclick="retry('${j.id}')" title="Retry with the current settings">Retry</button>`);
   a.push(['running', 'queued', 'starting'].includes(j.state)
@@ -143,6 +143,11 @@ function actions(j) {
 async function retry(id) {
   const qs = new URLSearchParams(currentOpts());
   await fetch(`/api/jobs/${id}/retry?` + qs, { method: 'POST' }); poll();
+}
+
+function size(b) {  // decimal units, like Finder
+  const u = ['B', 'KB', 'MB', 'GB', 'TB'], i = Math.min(Math.floor(Math.log10(Math.max(b, 1)) / 3), 4);
+  return (b / 1000 ** i).toFixed(i > 2 ? 1 : 0) + ' ' + u[i];
 }
 
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
