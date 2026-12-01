@@ -40,7 +40,7 @@ Description=Quadra Transcoder
 After=network-online.target
 
 [Service]
-WorkingDirectory=/home/jgeerling/quadra-transcoder
+WorkingDirectory=/home/jgeerling/raspberry-pi-pcie-devices/extras/quadra-transcoder
 ExecStartPre=-/usr/local/bin/init_rsrc
 ExecStart=/usr/bin/python3 app.py
 Restart=on-failure
