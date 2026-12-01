@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quadra Transcoder</title>
+<style>
+  :root { --bg:#15171a; --panel:#1e2125; --line:#2c3036; --text:#e6e8eb; --dim:#8b929b; --accent:#4f9cf9; --ok:#3fb950; --bad:#f85149; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.4 system-ui, sans-serif; background:var(--bg); color:var(--text); }
+  main { max-width:900px; margin:0 auto; padding:24px 16px; }
+  h1 { font-size:20px; margin:0 0 16px; }
+  .opts { display:flex; gap:12px; flex-wrap:wrap; margin-bottom:16px; }
+  label { color:var(--dim); font-size:13px; display:flex; flex-direction:column; gap:4px; }
+  select { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:6px 8px; font-size:14px; }
+  #drop { border:2px dashed var(--line); border-radius:12px; padding:56px 16px; text-align:center; color:var(--dim); cursor:pointer; transition:.15s; }
+  #drop.over { border-color:var(--accent); color:var(--text); background:#4f9cf911; }
+  #jobs { margin-top:20px; display:flex; flex-direction:column; gap:8px; }
+  .job { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:10px 12px; }
+  .row { display:flex; justify-content:space-between; gap:12px; align-items:center; }
+  .name { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .meta { color:var(--dim); font-size:13px; white-space:nowrap; }
+  .bar { height:6px; background:var(--line); border-radius:3px; margin:8px 0 6px; overflow:hidden; }
+  .bar div { height:100%; background:var(--accent); transition:width .5s; }
+  .done .bar div { background:var(--ok); } .failed .bar div { background:var(--bad); }
+  a, button { color:var(--accent); background:none; border:0; font:inherit; font-size:13px; cursor:pointer; padding:0; text-decoration:none; }
+  .actions { display:flex; gap:12px; }
+  .err { color:var(--bad); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Quadra Transcoder</h1>
+  <div class="opts">
+    <label>Resolution
+      <select id="resolution">
+        <option value="original">Original</option><option value="2160">2160p</option><option value="1440">1440p</option>
+        <option value="1080" selected>1080p</option><option value="720">720p</option><option value="480">480p</option>
+      </select></label>
+    <label>Quality
+      <select id="quality"><option value="high">High</option><option value="medium" selected>Medium</option><option value="low">Low</option></select></label>
+    <label>Codec
+      <select id="codec"><option value="h264" selected>H.264</option><option value="h265">H.265</option><option value="av1">AV1</option></select></label>
+  </div>
+  <div id="drop">Drop video files here, or click to choose<input id="file" type="file" accept="video/*" multiple hidden></div>
+  <div id="jobs"></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const uploads = {};   // client-side upload progress, keyed by temp id
+let serverJobs = [];
+const pending = [];   // files waiting to upload, sent one at a time
+let uploading = false;
+
+function enqueue(files) {
+  for (const f of files) {
+    const opts = { resolution: $('resolution').value, quality: $('quality').value, codec: $('codec').value };
+    const tmp = 'up-' + Math.random().toString(36).slice(2);
+    uploads[tmp] = { id: tmp, name: f.name, state: 'waiting', progress: 0, ...opts };
+    pending.push({ f, opts, tmp });
+  }
+  render(); next();
+}
+
+function next() {
+  if (uploading || !pending.length) return;
+  uploading = true;
+  const { f, opts, tmp } = pending.shift();
+  const qs = new URLSearchParams({ name: f.name, ...opts });
+  const xhr = new XMLHttpRequest();
+  xhr.open('PUT', '/api/upload?' + qs);
+  uploads[tmp].state = 'uploading';
+  xhr.upload.onprogress = e => { if (e.lengthComputable) { uploads[tmp].progress = e.loaded / e.total * 100; render(); } };
+  xhr.onloadend = () => {
+    if (xhr.status === 200) delete uploads[tmp];
+    else Object.assign(uploads[tmp], { state: 'failed', error: 'upload failed (' + xhr.status + ')' });
+    uploading = false; poll(); next();
+  };
+  xhr.send(f);
+}
+
+function fmt(j) {
+  const parts = [j.resolution === 'original' ? 'original' : j.resolution + 'p', j.codec, j.quality];
+  if (j.state === 'running') parts.push(`${j.progress.toFixed(1)}%`, j.fps ? j.fps + ' fps' : '', j.speed || '');
+  else if (j.state === 'uploading') parts.push(`uploading ${j.progress.toFixed(0)}%`);
+  else parts.push(j.state);
+  if (j.state === 'done' && j.finished) parts.push(Math.round(j.finished - j.started) + 's');
+  return parts.filter(Boolean).join(' · ');
+}
+
+function render() {
+  const all = [...Object.values(uploads), ...serverJobs];
+  $('jobs').innerHTML = all.map(j => `
+    <div class="job ${j.state}">
+      <div class="row"><span class="name" title="${esc(j.name)}">${esc(j.output || j.name)}</span><span class="meta">${esc(fmt(j))}</span></div>
+      <div class="bar"><div style="width:${j.progress || 0}%"></div></div>
+      <div class="row"><span class="meta ${j.error ? 'err' : ''}">${esc(j.error || j.source || '')}</span>
+        <span class="actions">
+          ${j.state === 'done' ? `<a href="/download/${j.id}">Download</a>` : ''}
+          ${['running','done','failed'].includes(j.state) && !j.id.startsWith('up-') ? `<a href="/logs/${j.id}" target="_blank">Log</a>` : ''}
+          ${j.id.startsWith('up-') ? '' : `<button onclick="del('${j.id}')">${j.state === 'running' || j.state === 'queued' ? 'Cancel' : 'Remove'}</button>`}
+        </span></div>
+    </div>`).join('');
+}
+
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+async function del(id) { await fetch('/api/jobs/' + id, { method: 'DELETE' }); poll(); }
+async function poll() { try { serverJobs = await (await fetch('/api/jobs')).json(); render(); } catch {} }
+
+const drop = $('drop');
+drop.onclick = () => $('file').click();
+$('file').onchange = e => { enqueue(e.target.files); e.target.value = ''; };
+drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
+drop.ondragleave = () => drop.classList.remove('over');
+drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); enqueue(e.dataTransfer.files); };
+setInterval(poll, 1000); poll();
+</script>
+</body>
+</html>

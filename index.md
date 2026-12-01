@@ -14,6 +14,7 @@ The Raspberry Pi has PCI Express! There are some quirks to getting certain devic
   - **[Compute Module Products and Boards](boards_cm)**
   - **[Raspberry Pi 5 HATs and Boards](hats)**
   - [Raspberry Pi Linux Cross-compilation Environment](https://github.com/geerlingguy/raspberry-pi-pcie-devices/tree/master/extras/cross-compile)
+  - [Quadra Transcoder (NETINT VPU web UI)](https://github.com/geerlingguy/raspberry-pi-pcie-devices/tree/master/extras/quadra-transcoder)
 
 ## Categories
 {: .no_toc}
