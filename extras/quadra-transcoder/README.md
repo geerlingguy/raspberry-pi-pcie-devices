@@ -41,7 +41,7 @@ After=network-online.target
 
 [Service]
 WorkingDirectory=/home/jgeerling/quadra-transcoder
-ExecStartPre=/usr/local/bin/init_rsrc
+ExecStartPre=-/usr/local/bin/init_rsrc
 ExecStart=/usr/bin/python3 app.py
 Restart=on-failure
 
