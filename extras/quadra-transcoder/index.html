@@ -29,9 +29,10 @@
   .err { color:var(--bad); }
   main { padding-bottom:110px; }
   #stats { position:fixed; left:0; right:0; bottom:0; background:var(--panel); border-top:1px solid var(--line); }
-  #stats .wrap { max-width:900px; margin:0 auto; padding:10px 16px; display:grid; grid-template-columns:repeat(4,1fr); gap:16px; }
+  #stats .wrap { max-width:900px; margin:0 auto; padding:10px 16px; display:grid; grid-template-columns:1fr 1fr; gap:24px; }
   .stat svg { width:100%; height:32px; display:block; }
   .stat polyline { fill:none; stroke:var(--accent); stroke-width:1.5; vector-effect:non-scaling-stroke; }
+  .stat polygon { fill:var(--accent); opacity:.15; }
   .stat .val { font-size:18px; font-weight:600; } .stat .lbl { color:var(--dim); font-size:12px; }
 </style>
 </head>
@@ -149,35 +150,27 @@ async function poll() {
   } catch {}
 }
 
-const STATS = [  // label, value getter, unit
-  ['CPU', x => x.cpu, '%'],
-  ['CPU temp', x => x.cpu_temp, '°C'],
-  ['VPU', x => x.decoders == null ? null : Math.max(x.decoders, x.encoders ?? 0, x.scalers ?? 0), '%'],
-  ['VPU temp', x => x.vpu_temp, '°C'],
+const STATS = [  // label, load getter, temp getter
+  ['CPU', x => x.cpu, x => x.cpu_temp],
+  ['VPU', x => x.decoders == null ? null : Math.max(x.decoders, x.encoders ?? 0, x.scalers ?? 0), x => x.vpu_temp],
 ];
 
-function spark(vals) {  // 0-100 scale fits both % and °C
+function spark(vals) {  // load, 0-100%
   const pts = vals.map((v, i) => `${i / Math.max(vals.length - 1, 1) * 100},${30 - Math.min(v ?? 0, 100) * 0.3}`).join(' ');
-  return `<svg viewBox="0 0 100 30" preserveAspectRatio="none"><polyline points="${pts}"/></svg>`;
+  return `<svg viewBox="0 0 100 30" preserveAspectRatio="none"><polygon points="0,30 ${pts} 100,30"/><polyline points="${pts}"/></svg>`;
 }
 
 function renderStats(samples) {
   const last = samples[samples.length - 1] || {};
   const vpuDetail = last.decoders == null ? '' : ` · dec ${last.decoders} enc ${last.encoders} scl ${last.scalers}`;
-  document.querySelector('#stats .wrap').innerHTML = STATS.map(([label, get, unit]) => {
-    const v = get(last);
-    return `<div class="stat">${spark(samples.map(get))}
-      <span class="val">${v == null ? '–' : v + unit}</span>
-      <span class="lbl">${label}${label === 'VPU' ? vpuDetail : ''}</span></div>`;
+  document.querySelector('#stats .wrap').innerHTML = STATS.map(([label, load, temp]) => {
+    const v = load(last), t = temp(last);
+    return `<div class="stat">${spark(samples.map(load))}
+      <span class="val">${v == null ? '–' : v + '%'}</span>
+      <span class="lbl">${label}${t == null ? '' : ` (${t}°C)`}${label === 'VPU' ? vpuDetail : ''}</span></div>`;
   }).join('');
 }
 
-const drop = $('drop');
-drop.onclick = () => $('file').click();
-$('file').onchange = e => { enqueue(e.target.files); e.target.value = ''; };
-drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
-drop.ondragleave = () => drop.classList.remove('over');
-drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); enqueue(e.dataTransfer.files); };
 setInterval(poll, 5000); poll();
 </script>
 </body>
