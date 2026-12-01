@@ -49,6 +49,8 @@
       <select id="quality"><option value="high">High</option><option value="medium" selected>Medium</option><option value="low">Low</option></select></label>
     <label>Codec
       <select id="codec"><option value="h264" selected>H.264</option><option value="h265">H.265</option><option value="av1">AV1</option></select></label>
+    <label>Container
+      <select id="container"><option value="mp4" selected>MP4</option><option value="mkv">MKV</option></select></label>
   </div>
   <div id="drop">Drop video files here, or click to choose<input id="file" type="file" accept="video/*" multiple hidden></div>
   <div id="jobs"></div>
@@ -61,9 +63,11 @@ let serverJobs = [];
 const pending = [];   // files waiting to upload, sent one at a time
 let uploading = false;
 
+const currentOpts = () => Object.fromEntries(['resolution', 'quality', 'codec', 'container'].map(k => [k, $(k).value]));
+
 function enqueue(files) {
   for (const f of files) {
-    const opts = { resolution: $('resolution').value, quality: $('quality').value, codec: $('codec').value };
+    const opts = currentOpts();
     const tmp = 'up-' + Math.random().toString(36).slice(2);
     uploads[tmp] = { id: tmp, name: f.name, state: 'waiting', progress: 0, ...opts };
     pending.push({ f, opts, tmp });
@@ -103,7 +107,7 @@ function send(f, qs, tmp, resume) {
 }
 
 function fmt(j) {
-  const parts = j.resolution ? [j.resolution === 'original' ? 'original' : j.resolution + 'p', j.codec, j.quality] : [];
+  const parts = j.resolution ? [j.resolution === 'original' ? 'original' : j.resolution + 'p', j.codec, j.quality, j.container] : [];
   if (j.state === 'running') parts.push(`${j.progress.toFixed(1)}%`, j.fps ? j.fps + ' fps' : '', j.speed || '');
   else if (j.state === 'uploading') parts.push(`uploading ${j.progress.toFixed(0)}%`);
   else if (j.state === 'partial') parts.push(`partial upload ${j.progress.toFixed(0)}% · drop the file again to resume`);
@@ -137,7 +141,7 @@ function actions(j) {
 }
 
 async function retry(id) {
-  const qs = new URLSearchParams({ resolution: $('resolution').value, quality: $('quality').value, codec: $('codec').value });
+  const qs = new URLSearchParams(currentOpts());
   await fetch(`/api/jobs/${id}/retry?` + qs, { method: 'POST' }); poll();
 }
 
