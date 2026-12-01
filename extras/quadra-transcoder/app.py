@@ -16,7 +16,7 @@ from flask import Flask, abort, jsonify, request, send_from_directory
 
 BASE = Path(__file__).parent
 DATA = Path(os.environ.get("DATA_DIR", BASE / "data"))
-UPLOADS, OUTPUTS, LOGS = DATA / "uploads", DATA / "outputs", DATA / "logs"
+UPLOADS, OUTPUTS, LOGS, JOBS = DATA / "uploads", DATA / "outputs", DATA / "logs", DATA / "jobs"
 MAX_JOBS = int(os.environ.get("MAX_JOBS", 4))
 FFMPEG = os.environ.get("FFMPEG", "ffmpeg")
 FFPROBE = os.environ.get("FFPROBE", "ffprobe")
@@ -31,30 +31,44 @@ CODECS = {  # encoder, bitrate factor vs H.264
     "av1": ("av1_ni_quadra_enc", 0.5),
 }
 DECODERS = {"h264": "h264_ni_quadra_dec", "hevc": "h265_ni_quadra_dec", "vp9": "vp9_ni_quadra_dec"}
+CONTAINERS = ("mp4", "mkv")
+MP4_AUDIO = {"aac", "ac3", "eac3", "mp3", "alac"}  # copied as-is; others become AAC
+TEXT_SUBS = {"subrip", "ass", "ssa", "mov_text", "webvtt", "text"}  # MP4 keeps these as mov_text
 
 app = Flask(__name__, static_folder=None)
 jobs, procs, lock, work = {}, {}, threading.Lock(), queue.Queue()
 stats = deque(maxlen=60)  # 2 minutes of samples
 
 
+def save(job):
+    """Persist a job so it survives restarts."""
+    path = JOBS / f"{job['id']}.json"
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps({k: v for k, v in job.items() if k not in ("fps", "speed")}))
+    tmp.replace(path)
+
+
 def update(job_id, **fields):
     with lock:
         if job_id in jobs:
             jobs[job_id].update(fields)
+            if "state" in fields:
+                save(jobs[job_id])
 
 
 def probe(path):
     out = subprocess.run(
-        [FFPROBE, "-v", "error", "-select_streams", "v:0",
-         "-show_entries", "stream=codec_name,width,height:format=duration",
+        [FFPROBE, "-v", "error",
+         "-show_entries", "stream=index,codec_type,codec_name,width,height,channels:format=duration",
          "-of", "json", str(path)],
         capture_output=True, text=True, check=True).stdout
     d = json.loads(out)
-    s = d["streams"][0]
-    return s["codec_name"], s["width"], s["height"], float(d["format"].get("duration") or 0)
+    return d["streams"], float(d["format"].get("duration") or 0)
 
 
-def build_cmd(job, src, dst, codec, w, h):
+def build_cmd(job, src, dst, streams):
+    video = next(s for s in streams if s["codec_type"] == "video")
+    codec, w, h = video["codec_name"], video["width"], video["height"]
     enc, factor = CODECS[job["codec"]]
     target = HEIGHTS[job["resolution"]]
     out_w, out_h = w, h
@@ -71,24 +85,41 @@ def build_cmd(job, src, dst, codec, w, h):
         scaler = "scale"
     if (out_w, out_h) != (w, h):
         cmd += ["-vf", f"{scaler}={out_w}:{out_h}"]
-    cmd += ["-map", "0:v:0", "-map", "0:a?", "-map", "0:s?",
-            "-c:v", enc, "-b:v", f"{kbps}k", "-c:a", "copy", "-c:s", "copy", str(dst)]
-    return cmd, out_h
+    cmd += ["-map", "0:v:0", "-map", "0:a?", "-c:v", enc, "-b:v", f"{kbps}k", "-c:a", "copy"]
+
+    if job["container"] == "mkv":  # takes any audio/subtitle codec
+        cmd += ["-map", "0:s?", "-c:s", "copy"]
+    else:  # MP4 that QuickTime can play
+        if job["codec"] == "h265":
+            cmd += ["-tag:v", "hvc1"]
+        audio = [s for s in streams if s["codec_type"] == "audio"]
+        for i, a in enumerate(audio):
+            if a["codec_name"] not in MP4_AUDIO:
+                cmd += [f"-c:a:{i}", "aac", f"-b:a:{i}", f"{64 * a.get('channels', 2)}k"]
+        for sub in (s for s in streams if s["codec_type"] == "subtitle"):
+            if sub["codec_name"] in TEXT_SUBS:  # bitmap subtitles can't go in MP4
+                cmd += ["-map", f"0:{sub['index']}"]
+        cmd += ["-c:s", "mov_text"]
+    return cmd + [str(dst)], out_h
 
 
 def run(job_id):
     job = jobs[job_id]
     src = UPLOADS / job_id
+    update(job_id, state="starting")  # probing source
     try:
-        codec, w, h, duration = probe(src)
+        streams, duration = probe(src)
+        if job_id not in jobs:  # cancelled while probing
+            return
         out_dir = OUTPUTS / job_id
         out_dir.mkdir(parents=True, exist_ok=True)
-        stem = Path(job["name"]).stem
+        video = next(s for s in streams if s["codec_type"] == "video")
+        h = video["height"]
         label = f"{min(h, HEIGHTS[job['resolution']] or h)}p"
-        output = f"{stem} - {label}.mkv"  # Jellyfin multi-version naming
-        cmd, _ = build_cmd(job, src, out_dir / output, codec, w, h)
+        output = f"{Path(job['name']).stem} - {label}.{job['container']}"  # Jellyfin multi-version naming
+        cmd, _ = build_cmd(job, src, out_dir / output, streams)
         update(job_id, state="running", started=time.time(), output=output,
-               source=f"{codec} {w}x{h}")
+               source=f"{video['codec_name']} {video['width']}x{h}")
 
         with open(LOGS / f"{job_id}.log", "w") as log:
             log.write(" ".join(cmd) + "\n\n")
@@ -183,21 +214,22 @@ def index():
 
 def parse_opts(args):
     opts = {k: args.get(k) for k in ("resolution", "quality", "codec")}
+    opts["container"] = args.get("container", "mp4")
     if (opts["resolution"] not in HEIGHTS or opts["quality"] not in QUALITY_KBPS
-            or opts["codec"] not in CODECS):
+            or opts["codec"] not in CODECS or opts["container"] not in CONTAINERS):
         abort(400, "bad options")
     return opts
 
 
 def remove_source(job_id):
     (UPLOADS / job_id).unlink(missing_ok=True)
-    (UPLOADS / f"{job_id}.json").unlink(missing_ok=True)
 
 
 def add_job(job_id, name, size, opts):
     with lock:
         jobs[job_id] = {"id": job_id, "name": name, "size": size, "state": "queued",
                         "progress": 0.0, "created": time.time(), **opts}
+        save(jobs[job_id])
     work.put(job_id)
     return jsonify(jobs[job_id])
 
@@ -210,15 +242,34 @@ def held_entry(job_id, name, size, created=None):
             "progress": got / size * 100 if size else 0.0}
 
 
-def load_uploads():
-    """Re-list uploads left on disk by a restart."""
-    for meta in UPLOADS.glob("*.json"):
-        job_id = meta.stem
-        if not (UPLOADS / job_id).is_file():
-            meta.unlink()
-            continue
-        m = json.loads(meta.read_text())
-        jobs[job_id] = held_entry(job_id, m["name"], m["size"], meta.stat().st_mtime)
+def hold(job_id, name, size, created=None):
+    with lock:
+        jobs[job_id] = held_entry(job_id, name, size, created)
+        save(jobs[job_id])
+
+
+def load_jobs():
+    """Restore jobs saved before a restart."""
+    for legacy in UPLOADS.glob("*.json"):  # upload metadata from older versions
+        m = json.loads(legacy.read_text())
+        save({"id": legacy.stem, "state": "partial", "created": legacy.stat().st_mtime, **m})
+        legacy.unlink()
+    for f in JOBS.glob("*.json"):
+        job = json.loads(f.read_text())
+        job_id = job["id"]
+        if job["state"] == "done":
+            keep = (OUTPUTS / job_id / job.get("output", "")).is_file()
+        else:
+            keep = (UPLOADS / job_id).is_file()
+        if not keep:
+            f.unlink()
+        elif job["state"] in ("uploading", "partial", "uploaded"):
+            hold(job_id, job["name"], job["size"], job["created"])
+        else:
+            if job["state"] in ("queued", "starting", "running"):
+                job.update(state="failed", error="interrupted by restart")
+            jobs[job_id] = job
+            save(job)
 
 
 @app.put("/api/upload")
@@ -236,7 +287,7 @@ def upload():
             jobs.pop(job_id)  # hidden while uploading
     else:
         job_id, offset = uuid.uuid4().hex[:8], 0
-        (UPLOADS / f"{job_id}.json").write_text(json.dumps({"name": name, "size": size}))
+        save({"id": job_id, "name": name, "size": size, "state": "uploading", "created": time.time()})
 
     try:
         with open(UPLOADS / job_id, "ab" if offset else "wb") as f:  # stream to disk; /tmp may be RAM-backed
@@ -246,8 +297,7 @@ def upload():
         pass
     if (UPLOADS / job_id).stat().st_size == size:
         return add_job(job_id, name, size, opts)
-    with lock:
-        jobs[job_id] = held_entry(job_id, name, size)
+    hold(job_id, name, size)
     abort(400, "incomplete upload")
 
 
@@ -297,6 +347,7 @@ def delete_job(job_id):
     remove_source(job_id)
     shutil.rmtree(OUTPUTS / job_id, ignore_errors=True)
     (LOGS / f"{job_id}.log").unlink(missing_ok=True)
+    (JOBS / f"{job_id}.json").unlink(missing_ok=True)
     return "", 204
 
 
@@ -312,9 +363,9 @@ def logs(job_id):
 
 
 if __name__ == "__main__":
-    for d in (UPLOADS, OUTPUTS, LOGS):
+    for d in (UPLOADS, OUTPUTS, LOGS, JOBS):
         d.mkdir(parents=True, exist_ok=True)
-    load_uploads()
+    load_jobs()
     logging.getLogger("werkzeug").addFilter(lambda r: "/api/status" not in r.getMessage())
     threading.Thread(target=sampler, daemon=True).start()
     for _ in range(MAX_JOBS):
