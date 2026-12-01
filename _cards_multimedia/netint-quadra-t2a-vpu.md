@@ -1,7 +1,7 @@
 ---
 layout: card
 title: "NETINT Quadra T2A VPU (Video Processing Unit)"
-picture: false
+picture: "/images/multimedia-netint-quadra-t2a.jpg"
 functionality_cm4: "Untested"
 functionality_pi5: "Full"
 driver_required: "Yes"
