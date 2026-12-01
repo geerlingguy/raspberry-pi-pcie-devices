@@ -79,8 +79,11 @@ def build_cmd(job, src, dst, codec, w, h):
 def run(job_id):
     job = jobs[job_id]
     src = UPLOADS / job_id
+    update(job_id, state="starting")  # probing source
     try:
         codec, w, h, duration = probe(src)
+        if job_id not in jobs:  # cancelled while probing
+            return
         out_dir = OUTPUTS / job_id
         out_dir.mkdir(parents=True, exist_ok=True)
         stem = Path(job["name"]).stem

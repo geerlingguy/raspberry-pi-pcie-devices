@@ -130,7 +130,7 @@ function actions(j) {
   if (j.state === 'done') a.push(`<a href="/download/${j.id}">Download</a>`);
   if (j.output) a.push(`<a href="/logs/${j.id}" target="_blank">Log</a>`);
   if (['failed', 'uploaded'].includes(j.state)) a.push(`<button onclick="retry('${j.id}')" title="Retry with the current settings">Retry</button>`);
-  a.push(['running', 'queued'].includes(j.state)
+  a.push(['running', 'queued', 'starting'].includes(j.state)
     ? `<button onclick="del('${j.id}')">Cancel</button>`
     : `<button onclick="del('${j.id}')" title="Remove">✕</button>`);
   return a.join('');
