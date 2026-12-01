@@ -7,7 +7,7 @@ Drop files on the page, pick resolution, quality and codec, and they're uploaded
 ## Requirements
 
 - libxcoder and NETINT's FFmpeg fork installed (`ffmpeg -encoders | grep ni_quadra` lists the encoders), at versions matching the card's firmware
-- `ffprobe` (from the same FFmpeg build)
+- `ffprobe`: NETINT's build doesn't include it, so install it with `sudo apt install -y ffmpeg` (the NETINT `ffmpeg` in `/usr/local/bin` still takes precedence)
 - Python 3 with Flask: `sudo apt install -y python3-flask`
 
 ## Run
@@ -28,7 +28,7 @@ Environment variables:
 | `MAX_JOBS` | `4` | Concurrent transcodes (4 saturates one Quadra chip with 4K input) |
 | `DATA_DIR` | `./data` | Uploads, outputs, and logs |
 | `PORT` | `8080` | HTTP port |
-| `FFMPEG` / `FFPROBE` | `ffmpeg` / `ffprobe` | Binary paths |
+| `FFMPEG` / `FFPROBE` / `NI_RSRC_MON` | `ffmpeg` / `ffprobe` / `ni_rsrc_mon` | Binary paths |
 
 ## Run as a service
 
@@ -60,6 +60,9 @@ sudo systemctl daemon-reload && sudo systemctl enable --now quadra-transcoder
 - Never upscales. Bitrate scales with output pixel count from an H.264 1080p baseline (High 8, Medium 5, Low 3 Mbps), reduced for H.265 (0.6×) and AV1 (0.5×).
 - Audio and subtitle tracks are copied untouched.
 - Each job's FFmpeg command and output is viewable via its **Log** link.
-- Sources are deleted after transcoding. Job history lives in memory and is cleared on restart; finished files stay in `DATA_DIR/outputs`.
+- A stats bar shows CPU and VPU load and temperature (via `ni_rsrc_mon`) with a 2-minute sparkline. The page polls every 5 seconds.
+- Sources are deleted after a successful transcode. Failed jobs keep their source and can be retried with the current settings; dropping the same file again (matching name and size) also requeues it without re-uploading.
+- Interrupted uploads are kept as partial; dropping the same file again resumes where it left off.
+- Uploads left in `DATA_DIR/uploads` (e.g. after a restart) are listed on startup, ready to retry or remove. Job history itself is in memory, so finished jobs aren't relisted after a restart. Finished files stay in `DATA_DIR/outputs`.
 
 No authentication; run it on a trusted network only.
