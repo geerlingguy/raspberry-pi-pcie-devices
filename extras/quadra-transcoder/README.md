@@ -61,6 +61,8 @@ sudo systemctl daemon-reload && sudo systemctl enable --now quadra-transcoder
 - Audio and subtitle tracks are copied untouched.
 - Each job's FFmpeg command and output is viewable via its **Log** link.
 - A stats bar shows CPU and VPU load and temperature (via `ni_rsrc_mon`) with a 2-minute sparkline. The page polls every 5 seconds.
-- Sources are deleted after a successful transcode. A failed job keeps its source; dropping the same file again (matching name and size) requeues it without re-uploading. Job history lives in memory and is cleared on restart; finished files stay in `DATA_DIR/outputs`.
+- Sources are deleted after a successful transcode. Failed jobs keep their source and can be retried with the current settings; dropping the same file again (matching name and size) also requeues it without re-uploading.
+- Interrupted uploads are kept as partial; dropping the same file again resumes where it left off.
+- Uploads left in `DATA_DIR/uploads` (e.g. after a restart) are listed on startup, ready to retry or remove. Job history itself is in memory, so finished jobs aren't relisted after a restart. Finished files stay in `DATA_DIR/outputs`.
 
 No authentication; run it on a trusted network only.

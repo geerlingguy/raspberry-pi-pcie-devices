@@ -22,9 +22,10 @@
   .meta { color:var(--dim); font-size:13px; white-space:nowrap; }
   .bar { height:6px; background:var(--line); border-radius:3px; margin:8px 0 6px; overflow:hidden; }
   .bar div { height:100%; background:var(--accent); transition:width .5s; }
-  .done .bar div { background:var(--ok); } .failed .bar div { background:var(--bad); }
+  .done .bar div { background:var(--ok); } .partial .bar div, .uploaded .bar div { background:var(--dim); } .failed .bar div { background:var(--bad); }
   a, button { color:var(--accent); background:none; border:0; font:inherit; font-size:13px; cursor:pointer; padding:0; text-decoration:none; }
-  .actions { display:flex; gap:12px; }
+  .actions { display:flex; gap:12px; flex-shrink:0; }
+  .row > .meta:first-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
   .err { color:var(--bad); }
   main { padding-bottom:110px; }
   #stats { position:fixed; left:0; right:0; bottom:0; background:var(--panel); border-top:1px solid var(--line); }
@@ -69,34 +70,43 @@ function enqueue(files) {
   render(); next();
 }
 
-function next() {
+async function next() {
   if (uploading || !pending.length) return;
   uploading = true;
   const { f, opts, tmp } = pending.shift();
   const qs = new URLSearchParams({ name: f.name, size: f.size, ...opts });
-  fetch('/api/reuse?' + qs, { method: 'POST' }).then(r => {
-    if (r.ok) { delete uploads[tmp]; uploading = false; poll(); next(); }
-    else send(f, qs, tmp);
-  }).catch(() => send(f, qs, tmp));
+  let resume = null;
+  try {
+    const r = await fetch('/api/prepare?' + qs, { method: 'POST' });
+    if (r.ok) {
+      const d = await r.json();
+      if (d.offset == null) { delete uploads[tmp]; uploading = false; poll(); next(); return; }  // requeued kept copy
+      resume = d;
+    }
+  } catch {}
+  send(f, qs, tmp, resume);
 }
 
-function send(f, qs, tmp) {
+function send(f, qs, tmp, resume) {
+  const offset = resume ? resume.offset : 0;
+  if (resume) { qs.set('id', resume.id); qs.set('offset', offset); }
   const xhr = new XMLHttpRequest();
   xhr.open('PUT', '/api/upload?' + qs);
   uploads[tmp].state = 'uploading';
-  xhr.upload.onprogress = e => { if (e.lengthComputable) { uploads[tmp].progress = e.loaded / e.total * 100; render(); } };
+  xhr.upload.onprogress = e => { uploads[tmp].progress = (offset + e.loaded) / f.size * 100; render(); };
   xhr.onloadend = () => {
-    if (xhr.status === 200) delete uploads[tmp];
-    else Object.assign(uploads[tmp], { state: 'failed', error: 'upload failed (' + xhr.status + ')' });
+    delete uploads[tmp];  // server lists it now (queued, or partial if interrupted)
     uploading = false; poll(); next();
   };
-  xhr.send(f);
+  xhr.send(f.slice(offset));
 }
 
 function fmt(j) {
-  const parts = [j.resolution === 'original' ? 'original' : j.resolution + 'p', j.codec, j.quality];
+  const parts = j.resolution ? [j.resolution === 'original' ? 'original' : j.resolution + 'p', j.codec, j.quality] : [];
   if (j.state === 'running') parts.push(`${j.progress.toFixed(1)}%`, j.fps ? j.fps + ' fps' : '', j.speed || '');
   else if (j.state === 'uploading') parts.push(`uploading ${j.progress.toFixed(0)}%`);
+  else if (j.state === 'partial') parts.push(`partial upload ${j.progress.toFixed(0)}% · drop the file again to resume`);
+  else if (j.state === 'uploaded') parts.push('uploaded, not queued');
   else parts.push(j.state);
   if (j.state === 'done' && j.finished) parts.push(Math.round(j.finished - j.started) + 's');
   return parts.filter(Boolean).join(' · ');
@@ -108,13 +118,26 @@ function render() {
     <div class="job ${j.state}">
       <div class="row"><span class="name" title="${esc(j.name)}">${esc(j.output || j.name)}</span><span class="meta">${esc(fmt(j))}</span></div>
       <div class="bar"><div style="width:${j.progress || 0}%"></div></div>
-      <div class="row"><span class="meta ${j.error ? 'err' : ''}">${esc(j.error || j.source || '')}</span>
-        <span class="actions">
-          ${j.state === 'done' ? `<a href="/download/${j.id}">Download</a>` : ''}
-          ${['running','done','failed'].includes(j.state) && !j.id.startsWith('up-') ? `<a href="/logs/${j.id}" target="_blank">Log</a>` : ''}
-          ${j.id.startsWith('up-') ? '' : `<button onclick="del('${j.id}')">${j.state === 'running' || j.state === 'queued' ? 'Cancel' : 'Remove'}</button>`}
-        </span></div>
+      <div class="row"><span class="meta ${j.error ? 'err' : ''}" title="${esc(j.error || '')}">${esc(j.error || j.source || '')}</span>
+        <span class="actions">${actions(j)}</span></div>
     </div>`).join('');
+}
+
+function actions(j) {
+  if (j.id.startsWith('up-')) return '';
+  const a = [];
+  if (j.state === 'done') a.push(`<a href="/download/${j.id}">Download</a>`);
+  if (j.output) a.push(`<a href="/logs/${j.id}" target="_blank">Log</a>`);
+  if (['failed', 'uploaded'].includes(j.state)) a.push(`<button onclick="retry('${j.id}')" title="Retry with the current settings">Retry</button>`);
+  a.push(['running', 'queued'].includes(j.state)
+    ? `<button onclick="del('${j.id}')">Cancel</button>`
+    : `<button onclick="del('${j.id}')" title="Remove">✕</button>`);
+  return a.join('');
+}
+
+async function retry(id) {
+  const qs = new URLSearchParams({ resolution: $('resolution').value, quality: $('quality').value, codec: $('codec').value });
+  await fetch(`/api/jobs/${id}/retry?` + qs, { method: 'POST' }); poll();
 }
 
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));

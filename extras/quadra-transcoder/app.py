@@ -110,9 +110,11 @@ def run(job_id):
             return
         if rc == 0:
             update(job_id, state="done", progress=100.0, finished=time.time())
-            src.unlink(missing_ok=True)
-        else:  # keep source so a re-drop can reuse it
+            remove_source(job_id)
+        else:  # keep source for retry
             update(job_id, state="failed", error=f"ffmpeg exited {rc}, see log")
+    except subprocess.CalledProcessError as e:  # ffprobe
+        update(job_id, state="failed", error=f"ffprobe failed: {e.stderr.strip() or e.returncode}")
     except Exception as e:
         update(job_id, state="failed", error=str(e))
 
@@ -187,41 +189,93 @@ def parse_opts(args):
     return opts
 
 
-def add_job(job_id, name, opts):
+def remove_source(job_id):
+    (UPLOADS / job_id).unlink(missing_ok=True)
+    (UPLOADS / f"{job_id}.json").unlink(missing_ok=True)
+
+
+def add_job(job_id, name, size, opts):
     with lock:
-        jobs[job_id] = {"id": job_id, "name": name, "state": "queued", "progress": 0.0,
-                        "created": time.time(), **opts}
+        jobs[job_id] = {"id": job_id, "name": name, "size": size, "state": "queued",
+                        "progress": 0.0, "created": time.time(), **opts}
     work.put(job_id)
     return jsonify(jobs[job_id])
 
 
+def held_entry(job_id, name, size, created=None):
+    """List entry for an upload that isn't queued: complete ("uploaded") or "partial"."""
+    got = (UPLOADS / job_id).stat().st_size
+    return {"id": job_id, "name": name, "size": size, "created": created or time.time(),
+            "state": "uploaded" if got == size else "partial",
+            "progress": got / size * 100 if size else 0.0}
+
+
+def load_uploads():
+    """Re-list uploads left on disk by a restart."""
+    for meta in UPLOADS.glob("*.json"):
+        job_id = meta.stem
+        if not (UPLOADS / job_id).is_file():
+            meta.unlink()
+            continue
+        m = json.loads(meta.read_text())
+        jobs[job_id] = held_entry(job_id, m["name"], m["size"], meta.stat().st_mtime)
+
+
 @app.put("/api/upload")
 def upload():
-    opts = parse_opts(request.args)
-    job_id = uuid.uuid4().hex[:8]
-    with open(UPLOADS / job_id, "wb") as f:  # stream to disk; /tmp may be RAM-backed
-        while chunk := request.stream.read(1 << 20):
-            f.write(chunk)
-    return add_job(job_id, Path(request.args.get("name", "video")).name, opts)
+    a = request.args
+    opts = parse_opts(a)
+    name, size, offset = Path(a.get("name", "video")).name, int(a.get("size", -1)), int(a.get("offset", 0))
+    job_id = a.get("id")
+    if job_id:  # resume a partial upload
+        with lock:
+            job = jobs.get(job_id)
+            if (not job or job["state"] != "partial"
+                    or (UPLOADS / job_id).stat().st_size != offset):
+                abort(409, "can't resume")
+            jobs.pop(job_id)  # hidden while uploading
+    else:
+        job_id, offset = uuid.uuid4().hex[:8], 0
+        (UPLOADS / f"{job_id}.json").write_text(json.dumps({"name": name, "size": size}))
+
+    try:
+        with open(UPLOADS / job_id, "ab" if offset else "wb") as f:  # stream to disk; /tmp may be RAM-backed
+            while chunk := request.stream.read(1 << 20):
+                f.write(chunk)
+    except Exception:  # client disconnected
+        pass
+    if (UPLOADS / job_id).stat().st_size == size:
+        return add_job(job_id, name, size, opts)
+    with lock:
+        jobs[job_id] = held_entry(job_id, name, size)
+    abort(400, "incomplete upload")
 
 
-@app.post("/api/reuse")
-def reuse():
-    """Requeue a failed job's kept source if name and size match, skipping the upload."""
+@app.post("/api/jobs/<job_id>/retry")
+def retry(job_id):
+    """Requeue a failed or held upload with the given options."""
     opts = parse_opts(request.args)
+    with lock:
+        job = jobs.get(job_id)
+    if not job or job["state"] not in ("failed", "uploaded") or not (UPLOADS / job_id).is_file():
+        abort(409)
+    shutil.rmtree(OUTPUTS / job_id, ignore_errors=True)
+    (LOGS / f"{job_id}.log").unlink(missing_ok=True)
+    return add_job(job_id, job["name"], job["size"], opts)
+
+
+@app.post("/api/prepare")
+def prepare():
+    """Before uploading: requeue a kept copy of this file, or say where to resume a partial one."""
     name, size = Path(request.args.get("name", "")).name, int(request.args.get("size", -1))
     with lock:
-        old = next((j for j in jobs.values() if j["state"] == "failed" and j["name"] == name
-                    and (UPLOADS / j["id"]).is_file()
-                    and (UPLOADS / j["id"]).stat().st_size == size), None)
-    if not old:
+        job = next((j for j in jobs.values() if j["name"] == name and j.get("size") == size
+                    and j["state"] in ("failed", "uploaded", "partial")), None)
+    if not job:
         abort(404)
-    job_id = uuid.uuid4().hex[:8]
-    (UPLOADS / old["id"]).rename(UPLOADS / job_id)
-    with lock:  # replace the failed entry
-        jobs.pop(old["id"], None)
-    (LOGS / f"{old['id']}.log").unlink(missing_ok=True)
-    return add_job(job_id, name, opts)
+    if job["state"] == "partial":
+        return jsonify(id=job["id"], offset=(UPLOADS / job["id"]).stat().st_size)
+    return retry(job["id"])
 
 
 @app.get("/api/status")
@@ -240,7 +294,7 @@ def delete_job(job_id):
     job["state"] = "cancelled"
     if p := procs.get(job_id):
         p.terminate()
-    (UPLOADS / job_id).unlink(missing_ok=True)
+    remove_source(job_id)
     shutil.rmtree(OUTPUTS / job_id, ignore_errors=True)
     (LOGS / f"{job_id}.log").unlink(missing_ok=True)
     return "", 204
@@ -260,6 +314,7 @@ def logs(job_id):
 if __name__ == "__main__":
     for d in (UPLOADS, OUTPUTS, LOGS):
         d.mkdir(parents=True, exist_ok=True)
+    load_uploads()
     logging.getLogger("werkzeug").addFilter(lambda r: "/api/status" not in r.getMessage())
     threading.Thread(target=sampler, daemon=True).start()
     for _ in range(MAX_JOBS):
