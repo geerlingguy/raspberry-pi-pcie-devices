@@ -140,7 +140,8 @@ def run(job_id):
         if jobs.get(job_id, {}).get("state") == "cancelled":
             return
         if rc == 0:
-            update(job_id, state="done", progress=100.0, finished=time.time())
+            update(job_id, state="done", progress=100.0, finished=time.time(),
+                   output_size=(out_dir / output).stat().st_size)
             remove_source(job_id)
         else:  # keep source for retry
             update(job_id, state="failed", error=f"ffmpeg exited {rc}, see log")
@@ -258,7 +259,10 @@ def load_jobs():
         job = json.loads(f.read_text())
         job_id = job["id"]
         if job["state"] == "done":
-            keep = (OUTPUTS / job_id / job.get("output", "")).is_file()
+            out = OUTPUTS / job_id / job.get("output", "")
+            keep = out.is_file()
+            if keep:
+                job.setdefault("output_size", out.stat().st_size)
         else:
             keep = (UPLOADS / job_id).is_file()
         if not keep:
