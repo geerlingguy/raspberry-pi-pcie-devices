@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ruby/setup-ruby@v1
         with:
-          ruby-version: '3.2'
+          ruby-version: '3.4'
           bundler-cache: true
       - uses: actions/cache@v6
         id: thumbnails
@@ -29,3 +29,39 @@ jobs:
 
       - name: Build static site with Jekyll.
         run: bundle exec jekyll build
+
+  # TEMPORARY: resolve the new lockfile and compare output against master.
+  compare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: new
+      - uses: actions/checkout@v7
+        with:
+          ref: master
+          path: old
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends imagemagick
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.2'
+          bundler-cache: true
+          working-directory: old
+      - run: cd old && bundle exec jekyll build
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.4'
+      - run: |
+          cd new
+          gem search -e -r jekyll mini_magick bundler
+          bundle lock --add-platform ruby x86_64-linux aarch64-linux arm64-darwin x86_64-darwin
+          echo "=====LOCK-BEGIN"; cat Gemfile.lock; echo "=====LOCK-END"
+          bundle install
+          bundle exec jekyll build
+      - run: |
+          echo "=====DIFF-BEGIN"
+          diff -rq old/_site new/_site | grep -v images/thumbnail | head -200 || true
+          echo "=====DIFF-DETAIL"
+          diff -r -x thumbnail -x '*.css' old/_site new/_site | head -400 || true
+          echo "=====DIFF-END"
+          find old/_site -type f | wc -l; find new/_site -type f | wc -l
