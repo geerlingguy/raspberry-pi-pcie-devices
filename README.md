@@ -14,6 +14,8 @@ bundle exec jekyll serve
 
 Access the local site at the address Jekyll provides.
 
+Image thumbnails and YouTube video titles (for a week) are cached in `.jekyll-cache/`; delete that directory to regenerate them.
+
 ## Updating Dependencies
 
 ```

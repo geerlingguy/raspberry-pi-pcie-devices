@@ -1,9 +1,12 @@
 # post_thumbnail_generator.rb
 require 'mini_magick'
+require 'digest'
 
 module Jekyll
 
   class PostThumbnailImage < StaticFile
+    CACHE_DIR = ".jekyll-cache/thumbnails"
+
     def initialize(site, base, dir, name)
       @site = site
       @base = base
@@ -24,11 +27,21 @@ module Jekyll
       @@mtimes[path] = mtime
 
       FileUtils.mkdir_p(File.dirname(dest_path))
-      image = MiniMagick::Image.open(path)
-      image.resize "200"
-      image.write(dest_path)
+      FileUtils.cp(cached_thumbnail, dest_path)
 
       true
+    end
+
+    # Thumbnails are cached by source content hash, so only new or changed images get resized.
+    def cached_thumbnail
+      cache_path = File.join(@site.source, CACHE_DIR, "#{Digest::MD5.file(path).hexdigest}-#{@name}")
+      unless File.exist?(cache_path)
+        FileUtils.mkdir_p(File.dirname(cache_path))
+        image = MiniMagick::Image.open(path)
+        image.resize "200"
+        image.write(cache_path)
+      end
+      cache_path
     end
   end
 

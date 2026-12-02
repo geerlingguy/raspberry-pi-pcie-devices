@@ -2,21 +2,30 @@ name: CI
 'on':
   pull_request:
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   github-pages:
     runs-on: ubuntu-latest
-    container: ruby:3-buster
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/cache@v6
+      - uses: ruby/setup-ruby@v1
         with:
-          path: vendor/bundle
-          key: ${{ runner.os }}-gems-${{ hashFiles('**/Gemfile.lock') }}
+          ruby-version: '3.2'
+          bundler-cache: true
+      - uses: actions/cache@v6
+        id: thumbnails
+        with:
+          path: .jekyll-cache/thumbnails
+          key: thumbnails-${{ hashFiles('images/**') }}
+          restore-keys: thumbnails-
 
-      - name: Install Ruby dependencies.
-        run: |
-          gem install bundler -v 2.4.22
-          bundle install
+      # Only needed to generate thumbnails for new or changed images.
+      - name: Install ImageMagick.
+        if: steps.thumbnails.outputs.cache-hit != 'true'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends imagemagick
 
       - name: Build static site with Jekyll.
         run: bundle exec jekyll build
