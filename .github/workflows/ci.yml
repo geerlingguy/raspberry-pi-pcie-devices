@@ -51,17 +51,15 @@ jobs:
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: '3.4'
+      - run: cd new && bundle install && bundle exec jekyll build
       - run: |
-          cd new
-          gem search -e -r jekyll mini_magick bundler
-          bundle lock --add-platform ruby x86_64-linux aarch64-linux arm64-darwin x86_64-darwin
-          echo "=====LOCK-BEGIN"; cat Gemfile.lock; echo "=====LOCK-END"
-          bundle install
-          bundle exec jekyll build
-      - run: |
+          norm() { find $1/_site -name '*.html' -exec sed -i -e '/Begin Jekyll SEO tag/,/End Jekyll SEO tag/d' -e '/name="generator"/d' {} +; }
+          norm old; norm new
           echo "=====DIFF-BEGIN"
-          diff -rq old/_site new/_site | grep -v images/thumbnail | head -200 || true
-          echo "=====DIFF-DETAIL"
-          diff -r -x thumbnail -x '*.css' old/_site new/_site | head -400 || true
+          diff -rq -x thumbnail old/_site new/_site || true
+          diff -r -x thumbnail -x '*.css' old/_site new/_site | head -200 || true
+          echo "=====CSS"
+          wc -c old/_site/assets/css/style.css new/_site/assets/css/style.css
+          for d in old new; do tr -d ' \n\t' < $d/_site/assets/css/style.css | sed 's/;}/}/g' | tr '}' '\n' | sort > $d.css; done
+          diff old.css new.css | head -60 || true
           echo "=====DIFF-END"
-          find old/_site -type f | wc -l; find new/_site -type f | wc -l
