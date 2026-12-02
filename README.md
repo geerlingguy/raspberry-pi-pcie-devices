@@ -14,6 +14,8 @@ bundle exec jekyll serve
 
 Access the local site at the address Jekyll provides.
 
+YouTube video titles are cached in `.jekyll-cache/youtube-titles.json` for a week; delete that file to refresh them sooner.
+
 ## Updating Dependencies
 
 ```
