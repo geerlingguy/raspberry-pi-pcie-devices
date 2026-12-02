@@ -8,12 +8,8 @@ module Jekyll
     CACHE_DIR = ".jekyll-cache/thumbnails"
 
     def initialize(site, base, dir, name)
-      @site = site
-      @base = base
-      @dir = dir
+      super
       @dest_dir = File.join("images", "thumbnail")
-      @name = name
-      @@mtimes = {}
     end
 
     def destination(dest)
@@ -24,7 +20,7 @@ module Jekyll
       dest_path = destination(dest)
 
       return false if File.exist?(dest_path) and !modified?
-      @@mtimes[path] = mtime
+      self.class.mtimes[path] = mtime
 
       FileUtils.mkdir_p(File.dirname(dest_path))
       FileUtils.cp(cached_thumbnail, dest_path)
