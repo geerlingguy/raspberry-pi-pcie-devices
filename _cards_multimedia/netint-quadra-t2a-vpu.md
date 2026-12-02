@@ -7,7 +7,8 @@ functionality_pi5: "Full"
 driver_required: "Yes"
 github_issue: "https://github.com/geerlingguy/raspberry-pi-pcie-devices/issues/826"
 buy_link: "https://netint.com/products/quadra-t2a-vpu/"
-videos: []
+videos:
+  - https://www.youtube.com/watch?v=EQ_UPjYUFNU
 ---
 The [NETINT Quadra T2A](https://netint.com/products/quadra-t2a-vpu/) is a hardware video transcoding card (AV1, HEVC, H.264, and JPEG encode, plus scaling and AI engines). It shows up as an NVMe device and uses the in-kernel `nvme` driver, but needs NETINT's `libxcoder` and FFmpeg fork to do any transcoding.
 
