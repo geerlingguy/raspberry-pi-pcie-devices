@@ -10,21 +10,24 @@ on:
     branches:
       - master
 
+concurrency:
+  group: github-pages
+  cancel-in-progress: true
+
 jobs:
   github-pages:
     runs-on: ubuntu-latest
-    container: ruby:2-buster
     steps:
       - uses: actions/checkout@v7
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.2'
+          bundler-cache: true
       - uses: actions/cache@v6
         with:
-          path: vendor/bundle
-          key: ${{ runner.os }}-gems-${{ hashFiles('**/Gemfile.lock') }}
-
-      - name: Install Ruby dependencies.
-        run: |
-          gem install bundler -v 2.4.22
-          bundle install
+          path: .jekyll-cache/thumbnails
+          key: thumbnails-${{ hashFiles('images/**') }}
+          restore-keys: thumbnails-
 
       - name: Build static site with Jekyll.
         run: bundle exec jekyll build
