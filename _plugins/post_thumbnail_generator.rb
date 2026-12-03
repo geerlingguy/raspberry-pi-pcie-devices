@@ -46,8 +46,9 @@ module Jekyll
       # Loop through all site collections.
       site.collections.each do |name, collection|
         collection.docs.each do |doc|
-          if doc.data.has_key?("picture")
-            site.static_files << PostThumbnailImage.new(site, site.source, "images", File.basename(doc.data["picture"]))
+          pic = doc.data["picture"]
+          if pic.is_a?(String)
+            site.static_files << PostThumbnailImage.new(site, site.source, "images", File.basename(pic))
           end
         end
       end
