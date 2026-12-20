@@ -6,7 +6,7 @@ functionality_cm4: "Untested"
 functionality_pi5: "Partial"
 driver_required: "Yes"
 github_issue: "https://github.com/geerlingguy/raspberry-pi-pcie-devices/issues/844"
-buy_link: https://www.amazon.de/Adaptec-PCIe-einkanalig-Ultra320-SCSI-Karte-asc-29320lpe/dp/B009U73WU4
+buy_link: https://link.amazon/B0aI2w4la
 videos: []
 ---
 
